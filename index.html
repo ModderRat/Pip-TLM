@@ -90,7 +90,7 @@ footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-si
   <section class="view" id="trainView">
     <div class="train-panel">
       <h2 style="margin:0 0 6px;font-size:20px">Train Pip</h2>
-      <div class="sub">Continue training the loaded neural network in this browser using the corpus in pip_tlm.py.</div>
+      <div class="sub">Continue training the loaded neural network in this browser using the separate corpus.jsonl file.</div>
       <div class="train-grid">
         <div class="metric"><strong id="trainStep">—</strong><span>Training steps</span></div>
         <div class="metric"><strong id="trainLoss">—</strong><span>Latest loss</span></div>
@@ -134,20 +134,17 @@ function addMessage(role, text) {
   const body=document.createElement("div"); body.textContent=text;
   item.append(who,body); $("messages").append(item); $("messages").scrollTop=$("messages").scrollHeight;
 }
-function tokenizePythonCorpus(source) {
-  const start=source.indexOf("CORPUS = [");
-  if(start<0) throw new Error("Could not find CORPUS = [ in pip_tlm.py");
-  const end=source.indexOf("\n]",start);
-  if(end<0) throw new Error("Could not find the end of the CORPUS list");
-  const block=source.slice(start+"CORPUS = [".length,end);
+function parseCorpusJsonl(source) {
   const corpus=[];
-  for(const raw of block.split(/\r?\n/)) {
-    const line=raw.trim().replace(/,$/,"");
-    if(!line) continue;
-    try { const value=JSON.parse(line); if(typeof value==="string") corpus.push(value); }
-    catch(e) { throw new Error("Could not parse a corpus entry in pip_tlm.py: "+e.message); }
+  for(const [index,raw] of source.split(/\\r?\\n/).entries()) {
+    if(!raw.trim()) continue;
+    let value;
+    try { value=JSON.parse(raw); }
+    catch(e) { throw new Error("Invalid JSON in corpus.jsonl at line "+(index+1)+": "+e.message); }
+    if(typeof value!=="string") throw new Error("corpus.jsonl line "+(index+1)+" must be a JSON string.");
+    if(value.trim()) corpus.push(value.trim());
   }
-  if(!corpus.length) throw new Error("No corpus entries were found.");
+  if(!corpus.length) throw new Error("corpus.jsonl contains no training examples.");
   return corpus.map(line=>line.endsWith(END)?line:line+" "+END);
 }
 function buildVocab(corpus) {
@@ -160,14 +157,14 @@ function buildVocab(corpus) {
 async function loadModel() {
   try {
     setStatus("Loading model…");
-    const [pyResponse, weightsResponse]=await Promise.all([
-      fetch("./pip_tlm.py",{cache:"no-store"}),
+    const [corpusResponse, weightsResponse]=await Promise.all([
+      fetch("./corpus.jsonl",{cache:"no-store"}),
       fetch("./pip_tlm_weights.json",{cache:"no-store"})
     ]);
-    if(!pyResponse.ok) throw new Error("Could not load pip_tlm.py (HTTP "+pyResponse.status+").");
+    if(!corpusResponse.ok) throw new Error("Could not load corpus.jsonl (HTTP "+corpusResponse.status+").");
     if(!weightsResponse.ok) throw new Error("Could not load pip_tlm_weights.json (HTTP "+weightsResponse.status+").");
-    const [source,weights]=await Promise.all([pyResponse.text(),weightsResponse.json()]);
-    const corpus=tokenizePythonCorpus(source), {vocab,lookup}=buildVocab(corpus);
+    const [corpusSource,weights]=await Promise.all([corpusResponse.text(),weightsResponse.json()]);
+    const corpus=parseCorpusJsonl(corpusSource), {vocab,lookup}=buildVocab(corpus);
     if(!Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
        !Array.isArray(weights.w2)||weights.w2.length!==24||
        !Array.isArray(weights.bias_hidden)||weights.bias_hidden.length!==24||
@@ -186,7 +183,7 @@ async function loadModel() {
     $("prompt").focus();
   } catch(error) {
     setStatus("Model unavailable");
-    showNotice(error.message+" Put index.html, pip_tlm.py, and pip_tlm_weights.json in the same GitHub Pages folder. Open the site through GitHub Pages or a local web server (not file://).");
+    showNotice(error.message+" Put index.html, corpus.jsonl, and pip_tlm_weights.json in the same GitHub Pages folder. Open the site through GitHub Pages or a local web server (not file://).");
   }
 }
 function forward(context) {
