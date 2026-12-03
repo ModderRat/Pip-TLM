@@ -6,6 +6,8 @@ import random
 import time
 from pathlib import Path
 
+#Corpus ends at line # 312
+
 CORPUS = [
     "<user:> 🌟 hello ! <answer:> hello there ! 😊",
     "<user:> 👋 hi <answer:> hey ! 😄",
