@@ -33,6 +33,22 @@ input[type=range]{width:105px;accent-color:var(--accent)}
 .smallbtn:hover{background:#223452}
 #notice{color:#e7c58b;min-height:18px;font-size:12px;padding:0 4px}
 footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-size:11px;text-align:center}
+.tabs{display:flex;gap:8px;padding:16px 0 12px;border-bottom:1px solid var(--line)}
+.tab{background:transparent;color:var(--muted);border:1px solid var(--line);padding:9px 18px;min-width:0}
+.tab.active{background:var(--panel2);color:var(--accent2);border-color:#55765f}
+.view{display:none;flex:1;min-height:430px;flex-direction:column}
+.view.active{display:flex}
+.train-panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;margin:18px 0}
+.train-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}
+.metric{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:13px}
+.metric strong{display:block;font-size:21px;color:var(--accent2);font-variant-numeric:tabular-nums}
+.metric span{color:var(--muted);font-size:11px}
+.train-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
+.train-actions button{min-height:38px}
+.progress-track{height:8px;background:#0a1221;border-radius:20px;overflow:hidden;margin-top:14px}
+.progress-fill{height:100%;width:0;background:var(--accent);transition:width .15s}
+.train-note{color:var(--muted);font-size:12px;line-height:1.6;margin-top:14px}
+@media(max-width:600px){.train-grid{grid-template-columns:1fr}.tabs{padding-top:12px}}
 @media(max-width:600px){.app{padding:16px 12px}.message{max-width:90%}.status{font-size:0}.status .dot{font-size:12px}button#send{min-width:62px;padding:0 13px}}
 </style>
 </head>
@@ -43,7 +59,12 @@ footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-si
   <div><h1>Pip TLM</h1><div class="sub">A tiny trained language model · running locally in your browser</div></div>
   <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">Loading model…</span></div>
 </header>
+<nav class="tabs" aria-label="Main sections">
+  <button class="tab active" id="chatTab" type="button">Chat</button>
+  <button class="tab" id="trainTab" type="button">Train</button>
+</nav>
 <main>
+  <section class="view active" id="chatView">
   <section id="messages" aria-live="polite">
     <div class="welcome" id="welcome"><div class="big">🐀</div><h2>Hey! I'm Pip.</h2><div>Loading my trained weights and vocabulary…</div></div>
   </section>
@@ -65,6 +86,29 @@ footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-si
       <button class="smallbtn" id="save">Export chat</button>
     </div>
   </div>
+  </section>
+  <section class="view" id="trainView">
+    <div class="train-panel">
+      <h2 style="margin:0 0 6px;font-size:20px">Train Pip</h2>
+      <div class="sub">Continue training the loaded neural network in this browser using the corpus in pip_tlm.py.</div>
+      <div class="train-grid">
+        <div class="metric"><strong id="trainStep">—</strong><span>Training steps</span></div>
+        <div class="metric"><strong id="trainLoss">—</strong><span>Latest loss</span></div>
+        <div class="metric"><strong id="trainPairs">—</strong><span>Training pairs</span></div>
+      </div>
+      <div class="sub" id="trainStatus">Load the model to begin.</div>
+      <div class="progress-track"><div class="progress-fill" id="trainProgress"></div></div>
+      <div class="train-actions">
+        <button id="train100" type="button" disabled>Train 100 steps</button>
+        <button id="train1000" type="button" disabled>Train 1,000 steps</button>
+        <button id="trainToggle" class="smallbtn" type="button" disabled>Start continuous</button>
+        <button id="saveWeights" class="smallbtn" type="button" disabled>Export trained weights</button>
+      </div>
+      <div class="train-note">
+        Training updates Pip's actual weights using next-token prediction and backpropagation. Training runs locally in this browser. Export the checkpoint when finished, then replace <code>pip_tlm_weights.json</code> in your GitHub Pages repository to publish the updated model. The website cannot write directly to your GitHub repository.
+      </div>
+    </div>
+  </section>
 </main>
 <footer>
   Pip TLM · Static GitHub Pages app · Model weights stay in your browser and are not uploaded.
@@ -75,6 +119,7 @@ footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-si
 const $ = id => document.getElementById(id);
 const END = "<end:>", PAD = "<pad:>";
 let model = null, busy = false, history = [];
+let trainingPairs = [], trainingRunning = false, trainingTarget = 0, trainingDone = 0;
 
 function setStatus(text, ready=false) {
   $("statusText").textContent = text;
@@ -130,8 +175,12 @@ async function loadModel() {
       throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Make sure pip_tlm.py and pip_tlm_weights.json come from the same training run.");
     }
     model={corpus,vocab,lookup,weights,contextSize:10,hiddenSize:24,
-      trainingStep:Number(weights.training_step)||0};
+      trainingStep:Number(weights.training_step)||0,
+      pairPosition:Number(weights.pair_position)||0,learningRate:0.03,lastLoss:0};
+    buildTrainingPairs();
     $("prompt").disabled=false; $("send").disabled=false;
+    for(const id of ["train100","train1000","trainToggle","saveWeights"]) $(id).disabled=false;
+    updateTrainingStats();
     setStatus("Ready · step "+model.trainingStep.toLocaleString(),true);
     $("welcome").innerHTML="<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My trained weights are loaded. Ask me something!</div>";
     $("prompt").focus();
@@ -176,6 +225,130 @@ function chooseWord(context,recent,temperature) {
   for(let i=0;i<scaled.length;i++){cumulative+=scaled[i]/total;if(r<=cumulative)return i;}
   return model.vocab.length-1;
 }
+function buildTrainingPairs() {
+  trainingPairs=[];
+  for(const line of model.corpus) {
+    const words=line.split(" ");
+    for(let position=model.contextSize;position<words.length;position++) {
+      const context=words.slice(position-model.contextSize,position)
+        .map(word=>model.lookup.get(word)??0);
+      const target=model.lookup.get(words[position])??0;
+      trainingPairs.push({context,target});
+    }
+  }
+  if(!trainingPairs.length) throw new Error("No training pairs could be built from the corpus.");
+  model.pairPosition=((model.pairPosition%trainingPairs.length)+trainingPairs.length)%trainingPairs.length;
+}
+function trainOne() {
+  const pair=trainingPairs[model.pairPosition];
+  const {w1,w2,bias_hidden,bias_output}=model.weights;
+  const hidden=new Array(model.hiddenSize);
+  for(let h=0;h<model.hiddenSize;h++) {
+    let total=bias_hidden[h];
+    for(const tokenId of pair.context) total+=w1[tokenId][h];
+    hidden[h]=Math.tanh(total);
+  }
+  const logits=new Array(model.vocab.length);
+  let maxLogit=-Infinity;
+  for(let id=0;id<model.vocab.length;id++) {
+    let total=bias_output[id];
+    for(let h=0;h<model.hiddenSize;h++) total+=hidden[h]*w2[h][id];
+    logits[id]=total;
+    if(total>maxLogit)maxLogit=total;
+  }
+  const exps=logits.map(value=>Math.exp(Math.max(-60,value-maxLogit)));
+  const denominator=exps.reduce((a,b)=>a+b,0)||1;
+  const probabilities=exps.map(value=>value/denominator);
+  model.lastLoss=-Math.log(Math.max(probabilities[pair.target],1e-12));
+  const dOutput=probabilities.slice();
+  dOutput[pair.target]-=1;
+  const dHidden=new Array(model.hiddenSize);
+  for(let h=0;h<model.hiddenSize;h++) {
+    let gradient=0;
+    const row=w2[h];
+    for(let id=0;id<dOutput.length;id++)gradient+=dOutput[id]*row[id];
+    dHidden[h]=gradient*(1-hidden[h]*hidden[h]);
+  }
+  const lr=model.learningRate;
+  for(let h=0;h<model.hiddenSize;h++) {
+    const row=w2[h],hiddenValue=hidden[h];
+    for(let id=0;id<dOutput.length;id++)row[id]-=lr*dOutput[id]*hiddenValue;
+  }
+  for(let id=0;id<dOutput.length;id++)bias_output[id]-=lr*dOutput[id];
+  for(const tokenId of pair.context) {
+    const embedding=w1[tokenId];
+    for(let h=0;h<model.hiddenSize;h++)embedding[h]-=lr*dHidden[h];
+  }
+  for(let h=0;h<model.hiddenSize;h++)bias_hidden[h]-=lr*dHidden[h];
+  model.trainingStep++;
+  model.pairPosition=(model.pairPosition+1)%trainingPairs.length;
+}
+function updateTrainingStats() {
+  if(!model)return;
+  $("trainStep").textContent=model.trainingStep.toLocaleString();
+  $("trainLoss").textContent=Number.isFinite(model.lastLoss)?model.lastLoss.toFixed(4):"—";
+  $("trainPairs").textContent=trainingPairs.length.toLocaleString();
+  $("trainStatus").textContent=trainingRunning?"Training in this browser…":"Paused · ready to train";
+  $("trainToggle").textContent=trainingRunning?"Pause training":"Start continuous";
+  $("trainProgress").style.width=trainingTarget>0?Math.min(100,trainingDone/trainingTarget*100)+"%":"0%";
+  setStatus(trainingRunning?"Training · step "+model.trainingStep.toLocaleString():"Ready · step "+model.trainingStep.toLocaleString(),true);
+}
+function trainBatch(count) {
+  if(!model||trainingRunning)return;
+  trainingRunning=true;trainingTarget=count;trainingDone=0;
+  $("train100").disabled=$("train1000").disabled=true;
+  $("trainToggle").disabled=false;
+  function chunk() {
+    if(!trainingRunning)return;
+    const amount=Math.min(20,count-trainingDone);
+    for(let i=0;i<amount;i++)trainOne();
+    trainingDone+=amount;
+    updateTrainingStats();
+    if(trainingDone<count) setTimeout(chunk,0);
+    else {
+      trainingRunning=false;
+      $("train100").disabled=$("train1000").disabled=false;
+      updateTrainingStats();
+      showNotice("Training batch complete. Export your updated weights to keep the progress.");
+    }
+  }
+  chunk();
+}
+function toggleContinuousTraining() {
+  if(!model)return;
+  if(trainingRunning) {
+    trainingRunning=false;
+    $("train100").disabled=$("train1000").disabled=false;
+    updateTrainingStats();
+    return;
+  }
+  trainingRunning=true;trainingTarget=0;trainingDone=0;
+  $("train100").disabled=$("train1000").disabled=true;
+  function chunk() {
+    if(!trainingRunning)return;
+    for(let i=0;i<20;i++)trainOne();
+    updateTrainingStats();
+    setTimeout(chunk,0);
+  }
+  updateTrainingStats();chunk();
+}
+function exportWeights() {
+  if(!model)return;
+  const state={
+    training_step:model.trainingStep,
+    pair_position:model.pairPosition,
+    w1:model.weights.w1,
+    w2:model.weights.w2,
+    bias_hidden:model.weights.bias_hidden,
+    bias_output:model.weights.bias_output
+  };
+  const blob=new Blob([JSON.stringify(state)],{type:"application/json"});
+  const url=URL.createObjectURL(blob),a=document.createElement("a");
+  a.href=url;a.download="pip_tlm_weights.json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  showNotice("Updated checkpoint exported as pip_tlm_weights.json.");
+}
+
 function generate(userText) {
   // The original Python model uses whitespace-separated tokens and maps OOV words to PAD.
   const prompt=["<user:>",...userText.split(" ").filter(Boolean),"<answer:>"];
@@ -215,6 +388,19 @@ $("save").addEventListener("click",()=>{
   const blob=new Blob([JSON.stringify({app:"Pip TLM",exported:new Date().toISOString(),messages:history},null,2)],{type:"application/json"});
   const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="pip-chat.json";a.click();URL.revokeObjectURL(url);
 });
+$("chatTab").addEventListener("click",()=>{
+  $("chatTab").classList.add("active");$("trainTab").classList.remove("active");
+  $("chatView").classList.add("active");$("trainView").classList.remove("active");
+});
+$("trainTab").addEventListener("click",()=>{
+  $("trainTab").classList.add("active");$("chatTab").classList.remove("active");
+  $("trainView").classList.add("active");$("chatView").classList.remove("active");
+  updateTrainingStats();
+});
+$("train100").addEventListener("click",()=>trainBatch(100));
+$("train1000").addEventListener("click",()=>trainBatch(1000));
+$("trainToggle").addEventListener("click",toggleContinuousTraining);
+$("saveWeights").addEventListener("click",exportWeights);
 loadModel();
 </script>
 </body>
