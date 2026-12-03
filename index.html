@@ -148,6 +148,7 @@ function parseCorpusJsonl(source) {
   return corpus.map(line=>line.endsWith(END)?line:line+" "+END);
 }
 function buildVocab(corpus) {
+  // Keep this ordering identical to pip_tlm.py and the exported checkpoint.
   const vocab=[PAD], lookup=new Map([[PAD,0]]);
   for(const line of corpus) for(const word of line.split(" ")) {
     if(!lookup.has(word)){lookup.set(word,vocab.length);vocab.push(word);}
@@ -165,13 +166,16 @@ async function loadModel() {
     if(!weightsResponse.ok) throw new Error("Could not load pip_tlm_weights.json (HTTP "+weightsResponse.status+").");
     const [corpusSource,weights]=await Promise.all([corpusResponse.text(),weightsResponse.json()]);
     const corpus=parseCorpusJsonl(corpusSource), {vocab,lookup}=buildVocab(corpus);
-    if(!Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
+    if(!Array.isArray(weights.vocab)||JSON.stringify(weights.vocab)!==JSON.stringify(vocab))
+      throw new Error("The checkpoint vocabulary does not match corpus.jsonl. Replace both files from the same release.");
+    if(Number(weights.hidden_size)!==24||Number(weights.context_size)!==10||
+       !Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
        !Array.isArray(weights.w2)||weights.w2.length!==24||
        !Array.isArray(weights.bias_hidden)||weights.bias_hidden.length!==24||
        !Array.isArray(weights.bias_output)||weights.bias_output.length!==vocab.length) {
-      throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Make sure pip_tlm.py and pip_tlm_weights.json come from the same training run.");
+      throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Replace corpus.jsonl and pip_tlm_weights.json together.");
     }
-    model={corpus,vocab,lookup,weights,contextSize:10,hiddenSize:24,
+    model={corpus,vocab,lookup,weights,contextSize:Number(weights.context_size),hiddenSize:Number(weights.hidden_size),
       trainingStep:Number(weights.training_step)||0,
       pairPosition:Number(weights.pair_position)||0,learningRate:0.03,lastLoss:0};
     buildTrainingPairs();
@@ -179,7 +183,7 @@ async function loadModel() {
     for(const id of ["train100","train1000","trainToggle","saveWeights"]) $(id).disabled=false;
     updateTrainingStats();
     setStatus("Ready · step "+model.trainingStep.toLocaleString(),true);
-    $("welcome").innerHTML="<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My trained weights are loaded. Ask me something!</div>";
+    $("welcome").innerHTML="<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My starting weights are loaded. Train me in the Train tab, then ask me something!</div>";
     $("prompt").focus();
   } catch(error) {
     setStatus("Model unavailable");
@@ -207,6 +211,10 @@ function forward(context) {
 }
 function chooseWord(context,recent,temperature) {
   const probs=forward(context);
+  // Never emit structural markers; END remains available as a stop token.
+  for(let i=0;i<model.vocab.length;i++) {
+    if([PAD,"<user:>","<answer:>","<unk>"].includes(model.vocab[i])) probs[i]=0;
+  }
   const penalties=[0.08,0.15,0.3,0.5,0.7];
   for(let i=0;i<Math.min(5,recent.length);i++){
     const token=recent[recent.length-1-i];
@@ -332,6 +340,11 @@ function toggleContinuousTraining() {
 function exportWeights() {
   if(!model)return;
   const state={
+    format:"Pip TLM browser checkpoint",
+    version:3,
+    hidden_size:model.hiddenSize,
+    context_size:model.contextSize,
+    vocab:model.vocab,
     training_step:model.trainingStep,
     pair_position:model.pairPosition,
     w1:model.weights.w1,

@@ -12,7 +12,9 @@ from tkinter import filedialog, messagebox, ttk
 WORD_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]")
 PUNCTUATION = {".", ",", "!", "?", ";", ":"}
-SPECIAL_TOKENS = {"<user:>", "<answer:>", "<pad>", "<bos>", "<eos>", "<unk>"}
+PAD_TOKEN = "<pad:>"
+END_TOKEN = "<end:>"
+SPECIAL_TOKENS = {"<user:>", "<answer:>", PAD_TOKEN, "<unk>"}
 
 
 def readable_text(tokens: list[str]) -> str:
@@ -64,8 +66,8 @@ class PipTLM:
     def __init__(
         self,
         corpus: list[str] | None = None,
-        hidden_size: int = 8,
-        context_size: int = 5,
+        hidden_size: int = 24,
+        context_size: int = 10,
         learning_rate: float = 0.03,
         seed: int | None = None,
     ) -> None:
@@ -113,7 +115,10 @@ class PipTLM:
     def rebuild_vocabulary(self) -> None:
         self.vocab = []
         self.word_lookup = {}
+        self.vocab = [PAD_TOKEN]
+        self.word_lookup = {PAD_TOKEN: 0}
         for line in self.corpus:
+            line = line if line.endswith(END_TOKEN) else line + " " + END_TOKEN
             for word in line.split(" "):
                 if word not in self.word_lookup:
                     self.word_lookup[word] = len(self.vocab)
@@ -126,6 +131,7 @@ class PipTLM:
     def build_training_pairs(self) -> None:
         self.pairs = []
         for line in self.corpus:
+            line = line if line.endswith(END_TOKEN) else line + " " + END_TOKEN
             words = line.split(" ")
             for position in range(self.context_size, len(words)):
                 context_words = words[position - self.context_size:position]
@@ -311,7 +317,7 @@ class PipTLM:
         for _ in range(token_count):
             next_id = self.best_word(tuple(context), recent)
             token = self.vocab[next_id]
-            if token in {"<user:>", "<answer:>", "<eos>"}:
+            if token in {"<user:>", "<answer:>", END_TOKEN, PAD_TOKEN, "<unk>"}:
                 break
             # Allow an occasional emoji, rather than forcing one into every response.
             if any(ord(char) > 0x1F000 for char in token) and self.rng.random() > 0.10:
@@ -359,7 +365,7 @@ class PipTLM:
     def state_dict(self) -> dict[str, object]:
         return {
             "format": "Pip TLM save",
-            "version": 2,
+            "version": 3,
             "hidden_size": self.hidden_size,
             "context_size": self.context_size,
             "learning_rate": self.learning_rate,
@@ -423,7 +429,7 @@ class PipTLMApp:
         self.custom_answer_is_showing = False
 
         tk.Label(root, text="🐀 Pip TLM", bg="#785000", fg="#fff4d2", font=("Helvetica", 24, "bold")).pack(anchor="w", padx=20, pady=(16, 0))
-        tk.Label(root, text="Tiny Language Model  •  five-word context  •  emojis are optional", bg="#785000", fg="#f5dfaa", font=("Helvetica", 10)).pack(anchor="w", padx=22, pady=(2, 12))
+        tk.Label(root, text="Tiny Language Model  •  ten-token context  •  emojis are optional", bg="#785000", fg="#f5dfaa", font=("Helvetica", 10)).pack(anchor="w", padx=22, pady=(2, 12))
 
         ask_row = tk.Frame(root, bg="#785000")
         ask_row.pack(fill="x", padx=20, pady=(0, 10))
