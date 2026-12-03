@@ -136,7 +136,7 @@ function addMessage(role, text) {
 }
 function parseCorpusJsonl(source) {
   const corpus=[];
-  for(const [index,raw] of source.split(/\\r?\\n/).entries()) {
+  for(const [index,raw] of source.split(/\r?\n/).entries()) {
     if(!raw.trim()) continue;
     let value;
     try { value=JSON.parse(raw); }
