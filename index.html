@@ -155,36 +155,69 @@ function buildVocab(corpus) {
   }
   return {vocab,lookup};
 }
+function createFreshWeights(vocabSize, hiddenSize=24, contextSize=10) {
+  const rand=()=>((Math.random()*2)-1)*0.04;
+  return {
+    format:"Pip TLM browser checkpoint", version:4,
+    hidden_size:hiddenSize, context_size:contextSize, vocab:null,
+    training_step:0, pair_position:0,
+    w1:Array.from({length:vocabSize},()=>Array.from({length:hiddenSize},rand)),
+    w2:Array.from({length:hiddenSize},()=>Array.from({length:vocabSize},rand)),
+    bias_hidden:Array(hiddenSize).fill(0),
+    bias_output:Array(vocabSize).fill(0)
+  };
+}
 async function loadModel() {
   try {
-    setStatus("Loading model…");
-    const [corpusResponse, weightsResponse]=await Promise.all([
-      fetch("./corpus.jsonl",{cache:"no-store"}),
-      fetch("./pip_tlm_weights.json",{cache:"no-store"})
-    ]);
+    setStatus("Loading corpus…");
+    const corpusResponse=await fetch("./corpus.jsonl",{cache:"no-store"});
     if(!corpusResponse.ok) throw new Error("Could not load corpus.jsonl (HTTP "+corpusResponse.status+").");
-    if(!weightsResponse.ok) throw new Error("Could not load pip_tlm_weights.json (HTTP "+weightsResponse.status+").");
-    const [corpusSource,weights]=await Promise.all([corpusResponse.text(),weightsResponse.json()]);
+    const corpusSource=await corpusResponse.text();
     const corpus=parseCorpusJsonl(corpusSource), {vocab,lookup}=buildVocab(corpus);
-    if(!Array.isArray(weights.vocab)||JSON.stringify(weights.vocab)!==JSON.stringify(vocab))
-      throw new Error("The checkpoint vocabulary does not match corpus.jsonl. Replace both files from the same release.");
-    if(Number(weights.hidden_size)!==24||Number(weights.context_size)!==10||
-       !Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
-       !Array.isArray(weights.w2)||weights.w2.length!==24||
-       !Array.isArray(weights.bias_hidden)||weights.bias_hidden.length!==24||
-       !Array.isArray(weights.bias_output)||weights.bias_output.length!==vocab.length) {
-      throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Replace corpus.jsonl and pip_tlm_weights.json together.");
+
+    let weights=null, freshStart=false;
+    const weightsResponse=await fetch("./pip_tlm_weights.json",{cache:"no-store"});
+    if(weightsResponse.ok) {
+      const weightsText=await weightsResponse.text();
+      if(weightsText.trim()) {
+        try { weights=JSON.parse(weightsText); }
+        catch(e) { throw new Error("pip_tlm_weights.json is not valid JSON: "+e.message); }
+      } else freshStart=true;
+    } else if(weightsResponse.status===404) {
+      freshStart=true;
+    } else {
+      throw new Error("Could not load pip_tlm_weights.json (HTTP "+weightsResponse.status+").");
     }
-    model={corpus,vocab,lookup,weights,contextSize:Number(weights.context_size),hiddenSize:Number(weights.hidden_size),
+
+    if(!weights) {
+      weights=createFreshWeights(vocab.length,24,10);
+      weights.vocab=vocab.slice();
+      freshStart=true;
+    } else {
+      if(!Array.isArray(weights.vocab)||JSON.stringify(weights.vocab)!==JSON.stringify(vocab))
+        throw new Error("The checkpoint vocabulary does not match corpus.jsonl. Replace both files from the same release.");
+      if(Number(weights.hidden_size)!==24||Number(weights.context_size)!==10||
+         !Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
+         !Array.isArray(weights.w2)||weights.w2.length!==24||
+         !Array.isArray(weights.bias_hidden)||weights.bias_hidden.length!==24||
+         !Array.isArray(weights.bias_output)||weights.bias_output.length!==vocab.length) {
+        throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Replace corpus.jsonl and pip_tlm_weights.json together.");
+      }
+    }
+
+    model={corpus,vocab,lookup,weights,contextSize:10,hiddenSize:24,
       trainingStep:Number(weights.training_step)||0,
       pairPosition:Number(weights.pair_position)||0,learningRate:0.03,lastLoss:0};
     buildTrainingPairs();
-    $("prompt").disabled=false; $("send").disabled=false;
+    $("prompt").disabled=freshStart; $("send").disabled=freshStart;
     for(const id of ["train100","train1000","trainToggle","saveWeights"]) $(id).disabled=false;
     updateTrainingStats();
-    setStatus("Ready · step "+model.trainingStep.toLocaleString(),true);
-    $("welcome").innerHTML="<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My starting weights are loaded. Train me in the Train tab, then ask me something!</div>";
-    $("prompt").focus();
+    setStatus(freshStart?"Ready to train · fresh model":"Ready · step "+model.trainingStep.toLocaleString(),true);
+    $("welcome").innerHTML=freshStart
+      ? "<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>I have my vocabulary and training examples. My weights are fresh, so train me in the Train tab before chatting!</div>"
+      : "<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My starting weights are loaded. Train me in the Train tab, then ask me something!</div>";
+    if(!freshStart) $("prompt").focus();
+    if(freshStart) showNotice("No saved weights found. Pip initialized a fresh model from corpus.jsonl. Training is ready; export the weights when finished.");
   } catch(error) {
     setStatus("Model unavailable");
     showNotice(error.message+" Put index.html, corpus.jsonl, and pip_tlm_weights.json in the same GitHub Pages folder. Open the site through GitHub Pages or a local web server (not file://).");
