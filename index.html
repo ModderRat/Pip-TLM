@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>Pip TLM — Chat</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#111a2e;--panel2:#17233b;--line:#263653;--text:#edf3ff;--muted:#9aabc5;--accent:#8bd3a8;--accent2:#b7f0c9;--user:#253c59}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#243957 0,#0b1020 55%);color:var(--text);font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh}
+.app{max-width:980px;margin:0 auto;padding:28px 18px;min-height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:14px;padding:8px 2px 22px;border-bottom:1px solid var(--line)}
+.avatar{width:52px;height:52px;border-radius:17px;background:linear-gradient(145deg,#d7f6df,#79c99b);display:grid;place-items:center;font-size:30px;box-shadow:0 8px 25px #0005}
+h1{font-size:21px;margin:0;letter-spacing:.2px} .sub{color:var(--muted);font-size:13px}
+.status{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:#d6a85b}.dot.ready{background:#78d49a}
+main{flex:1;display:flex;flex-direction:column;min-height:430px}
+#messages{flex:1;overflow:auto;padding:22px 4px 12px;display:flex;flex-direction:column;gap:15px}
+.message{max-width:min(78%,700px);padding:12px 15px;border:1px solid var(--line);border-radius:17px;white-space:pre-wrap;overflow-wrap:anywhere}
+.message.user{align-self:flex-end;background:var(--user);border-color:#385575;border-bottom-right-radius:5px}
+.message.pip{align-self:flex-start;background:var(--panel);border-bottom-left-radius:5px}
+.who{font-size:11px;color:var(--muted);margin-bottom:4px;font-weight:650;letter-spacing:.4px}
+.welcome{margin:auto;text-align:center;color:var(--muted);max-width:460px;padding:32px 10px}
+.welcome .big{font-size:42px;margin-bottom:8px}.welcome h2{color:var(--text);font-size:20px;margin:0 0 7px}
+.composer{display:flex;gap:10px;padding:14px;background:#101a2b;border:1px solid var(--line);border-radius:18px;box-shadow:0 12px 35px #0003}
+textarea{flex:1;resize:vertical;min-height:48px;max-height:180px;background:transparent;border:0;outline:0;color:var(--text);font:inherit;padding:11px 8px}
+button{border:0;border-radius:12px;background:var(--accent);color:#102018;font-weight:750;padding:0 20px;cursor:pointer;min-width:82px}
+button:hover{background:var(--accent2)}button:disabled{opacity:.45;cursor:wait}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 3px;color:var(--muted);font-size:12px}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+input[type=range]{width:105px;accent-color:var(--accent)}
+.smallbtn{background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:7px 11px;min-width:0;font-size:12px}
+.smallbtn:hover{background:#223452}
+#notice{color:#e7c58b;min-height:18px;font-size:12px;padding:0 4px}
+footer{border-top:1px solid var(--line);padding:13px 3px 0;color:#7788a3;font-size:11px;text-align:center}
+@media(max-width:600px){.app{padding:16px 12px}.message{max-width:90%}.status{font-size:0}.status .dot{font-size:12px}button#send{min-width:62px;padding:0 13px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="avatar" aria-hidden="true">🐀</div>
+  <div><h1>Pip TLM</h1><div class="sub">A tiny trained language model · running locally in your browser</div></div>
+  <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">Loading model…</span></div>
+</header>
+<main>
+  <section id="messages" aria-live="polite">
+    <div class="welcome" id="welcome"><div class="big">🐀</div><h2>Hey! I'm Pip.</h2><div>Loading my trained weights and vocabulary…</div></div>
+  </section>
+  <div id="notice"></div>
+  <div class="composer">
+    <textarea id="prompt" placeholder="Message Pip…" rows="1" disabled></textarea>
+    <button id="send" disabled>Send</button>
+  </div>
+  <div class="toolbar">
+    <div class="controls">
+      <label for="temp">Temperature <span id="tempValue">0.70</span></label>
+      <input id="temp" type="range" min="0" max="1.5" step="0.05" value="0.7">
+      <label for="tokens">Max tokens</label>
+      <input id="tokens" type="range" min="8" max="100" step="1" value="40">
+      <span id="tokenValue">40</span>
+    </div>
+    <div class="controls">
+      <button class="smallbtn" id="clear">Clear chat</button>
+      <button class="smallbtn" id="save">Export chat</button>
+    </div>
+  </div>
+</main>
+<footer>
+  Pip TLM · Static GitHub Pages app · Model weights stay in your browser and are not uploaded.
+</footer>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const END = "<end:>", PAD = "<pad:>";
+let model = null, busy = false, history = [];
+
+function setStatus(text, ready=false) {
+  $("statusText").textContent = text;
+  $("statusDot").classList.toggle("ready", ready);
+}
+function showNotice(text="") {$("notice").textContent=text;}
+function addMessage(role, text) {
+  $("welcome")?.remove();
+  const item=document.createElement("div");
+  item.className="message "+role;
+  const who=document.createElement("div"); who.className="who"; who.textContent=role==="user"?"YOU":"PIP";
+  const body=document.createElement("div"); body.textContent=text;
+  item.append(who,body); $("messages").append(item); $("messages").scrollTop=$("messages").scrollHeight;
+}
+function tokenizePythonCorpus(source) {
+  const start=source.indexOf("CORPUS = [");
+  if(start<0) throw new Error("Could not find CORPUS = [ in pip_tlm.py");
+  const end=source.indexOf("\n]",start);
+  if(end<0) throw new Error("Could not find the end of the CORPUS list");
+  const block=source.slice(start+"CORPUS = [".length,end);
+  const corpus=[];
+  for(const raw of block.split(/\r?\n/)) {
+    const line=raw.trim().replace(/,$/,"");
+    if(!line) continue;
+    try { const value=JSON.parse(line); if(typeof value==="string") corpus.push(value); }
+    catch(e) { throw new Error("Could not parse a corpus entry in pip_tlm.py: "+e.message); }
+  }
+  if(!corpus.length) throw new Error("No corpus entries were found.");
+  return corpus.map(line=>line.endsWith(END)?line:line+" "+END);
+}
+function buildVocab(corpus) {
+  const vocab=[PAD], lookup=new Map([[PAD,0]]);
+  for(const line of corpus) for(const word of line.split(" ")) {
+    if(!lookup.has(word)){lookup.set(word,vocab.length);vocab.push(word);}
+  }
+  return {vocab,lookup};
+}
+async function loadModel() {
+  try {
+    setStatus("Loading model…");
+    const [pyResponse, weightsResponse]=await Promise.all([
+      fetch("./pip_tlm.py",{cache:"no-store"}),
+      fetch("./pip_tlm_weights.json",{cache:"no-store"})
+    ]);
+    if(!pyResponse.ok) throw new Error("Could not load pip_tlm.py (HTTP "+pyResponse.status+").");
+    if(!weightsResponse.ok) throw new Error("Could not load pip_tlm_weights.json (HTTP "+weightsResponse.status+").");
+    const [source,weights]=await Promise.all([pyResponse.text(),weightsResponse.json()]);
+    const corpus=tokenizePythonCorpus(source), {vocab,lookup}=buildVocab(corpus);
+    if(!Array.isArray(weights.w1)||weights.w1.length!==vocab.length||
+       !Array.isArray(weights.w2)||weights.w2.length!==24||
+       !Array.isArray(weights.bias_hidden)||weights.bias_hidden.length!==24||
+       !Array.isArray(weights.bias_output)||weights.bias_output.length!==vocab.length) {
+      throw new Error("The checkpoint dimensions do not match this corpus/model vocabulary. Make sure pip_tlm.py and pip_tlm_weights.json come from the same training run.");
+    }
+    model={corpus,vocab,lookup,weights,contextSize:10,hiddenSize:24,
+      trainingStep:Number(weights.training_step)||0};
+    $("prompt").disabled=false; $("send").disabled=false;
+    setStatus("Ready · step "+model.trainingStep.toLocaleString(),true);
+    $("welcome").innerHTML="<div class='big'>🐀</div><h2>Hey! I'm Pip.</h2><div>My trained weights are loaded. Ask me something!</div>";
+    $("prompt").focus();
+  } catch(error) {
+    setStatus("Model unavailable");
+    showNotice(error.message+" Put index.html, pip_tlm.py, and pip_tlm_weights.json in the same GitHub Pages folder. Open the site through GitHub Pages or a local web server (not file://).");
+  }
+}
+function forward(context) {
+  const {w1,w2,bias_hidden,bias_output}=model.weights;
+  const hidden=new Array(model.hiddenSize);
+  for(let h=0;h<model.hiddenSize;h++){
+    let total=bias_hidden[h];
+    for(const tokenId of context) total+=w1[tokenId][h];
+    hidden[h]=Math.tanh(total);
+  }
+  const logits=new Array(model.vocab.length);
+  let maxLogit=-Infinity;
+  for(let id=0;id<model.vocab.length;id++){
+    let total=bias_output[id];
+    for(let h=0;h<model.hiddenSize;h++) total+=hidden[h]*w2[h][id];
+    logits[id]=total;if(total>maxLogit)maxLogit=total;
+  }
+  const exps=logits.map(v=>Math.exp(Math.max(-60,v-maxLogit)));
+  const denom=exps.reduce((a,b)=>a+b,0)||1;
+  return exps.map(v=>v/denom);
+}
+function chooseWord(context,recent,temperature) {
+  const probs=forward(context);
+  const penalties=[0.08,0.15,0.3,0.5,0.7];
+  for(let i=0;i<Math.min(5,recent.length);i++){
+    const token=recent[recent.length-1-i];
+    probs[token]*=penalties[i];
+  }
+  if(temperature<=1e-6) {
+    let best=0;for(let i=1;i<probs.length;i++)if(probs[i]>probs[best])best=i;
+    return best;
+  }
+  const scaled=probs.map(p=>Math.pow(p,1/temperature));
+  const total=scaled.reduce((a,b)=>a+b,0)||1;
+  const r=Math.random();let cumulative=0;
+  for(let i=0;i<scaled.length;i++){cumulative+=scaled[i]/total;if(r<=cumulative)return i;}
+  return model.vocab.length-1;
+}
+function generate(userText) {
+  // The original Python model uses whitespace-separated tokens and maps OOV words to PAD.
+  const prompt=["<user:>",...userText.split(" ").filter(Boolean),"<answer:>"];
+  let context=Array(model.contextSize).fill(0).concat(prompt.map(w=>model.lookup.get(w)??0)).slice(-model.contextSize);
+  const recent=[], output=[];
+  const temperature=Number($("temp").value), maxTokens=Number($("tokens").value);
+  for(let i=0;i<maxTokens;i++){
+    const id=chooseWord(context,recent,temperature), word=model.vocab[id];
+    if(word===END)break;
+    output.push(word);recent.push(id);context=context.slice(1).concat(id);
+  }
+  return output.join(" ").trim()||"squeak! 🐀";
+}
+function setBusy(value) {
+  busy=value;$("send").disabled=value||!model;$("prompt").disabled=value||!model;
+  $("send").textContent=value?"…":"Send";
+}
+async function sendMessage() {
+  if(busy||!model)return;
+  const text=$("prompt").value.trim();if(!text)return;
+  $("prompt").value="";addMessage("user",text);history.push({role:"user",content:text});
+  setBusy(true);showNotice("Pip is thinking…");
+  await new Promise(resolve=>setTimeout(resolve,20));
+  try {
+    const answer=generate(text);
+    addMessage("pip",answer);history.push({role:"assistant",content:answer});
+    showNotice("");
+  } catch(error) {showNotice("Generation error: "+error.message);}
+  finally {setBusy(false);$("prompt").focus();}
+}
+$("send").addEventListener("click",sendMessage);
+$("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage();}});
+$("temp").addEventListener("input",e=>$("tempValue").textContent=Number(e.target.value).toFixed(2));
+$("tokens").addEventListener("input",e=>$("tokenValue").textContent=e.target.value);
+$("clear").addEventListener("click",()=>{$("messages").innerHTML='<div class="welcome" id="welcome"><div class="big">🐀</div><h2>Hey! I\'m Pip.</h2><div>Fresh conversation. Squeak!</div></div>';history=[];showNotice("");});
+$("save").addEventListener("click",()=>{
+  const blob=new Blob([JSON.stringify({app:"Pip TLM",exported:new Date().toISOString(),messages:history},null,2)],{type:"application/json"});
+  const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="pip-chat.json";a.click();URL.revokeObjectURL(url);
+});
+loadModel();
+</script>
+</body>
+</html>
